@@ -1,0 +1,7 @@
+# Downloaded and built by setup.sh
+/.dotnet/
+/.dotnet-install.sh
+/OpenIGI/
+/dist/
+/.build/
+.DS_Store

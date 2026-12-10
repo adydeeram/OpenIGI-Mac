@@ -1,0 +1,196 @@
+diff --git a/apps/OpenIGI.Server/Program.cs b/apps/OpenIGI.Server/Program.cs
+index 21838c4..53f1213 100644
+--- a/apps/OpenIGI.Server/Program.cs
++++ b/apps/OpenIGI.Server/Program.cs
+@@ -35,6 +35,12 @@
+ 
+ const string LogCategory = "Server";
+ 
++// A LAN search, not a server: the games on the local network, a line of JSON each (ScanMode).
++if (ScanMode.Asked(args))
++{
++    return ScanMode.Run(args);
++}
++
+ // The checker's official game files: every mission's fingerprint in every edition installed here (FingerprintMode).
+ if (FingerprintMode.Asked(args))
+ {
+diff --git a/apps/OpenIGI.Server/ScanMode.cs b/apps/OpenIGI.Server/ScanMode.cs
+new file mode 100644
+index 0000000..cac8d03
+--- /dev/null
++++ b/apps/OpenIGI.Server/ScanMode.cs
+@@ -0,0 +1,99 @@
++using System.Diagnostics;
++using System.Net;
++using System.Text.Json;
++using OpenIGI.Game.Multiplayer;
++using OpenIGI.Net;
++using OpenIGI.Net.Browsing;
++using OpenIGI.Net.Udp;
++
++namespace OpenIGI.Server;
++
++/// <summary>
++/// Finds the games on the local network (<c>-scan [seconds]</c>) the way the in-game browser's LAN search does, and writes
++/// each as one line of JSON for a launcher to list: address, port, game, name, mission, mode, players and ping.
++/// </summary>
++internal static class ScanMode
++{
++    /// <summary>Gets whether the arguments ask for a scan.</summary>
++    /// <param name="args">The command line.</param>
++    /// <returns>Whether they do.</returns>
++    public static bool Asked(string[] args) => Array.Exists(args, static a => a.Equals("-scan", StringComparison.OrdinalIgnoreCase));
++
++    /// <summary>Broadcasts for every title's servers, asking again each second, and prints each answer once.</summary>
++    /// <param name="args">The command line; the number after <c>-scan</c>, if any, is how many seconds to listen.</param>
++    /// <returns>Nought when a game was found, one when none was.</returns>
++    public static int Run(string[] args)
++    {
++        double seconds = 2.5;
++        int at = Array.FindIndex(args, static a => a.Equals("-scan", StringComparison.OrdinalIgnoreCase));
++        if (at >= 0 && at + 1 < args.Length && double.TryParse(args[at + 1], System.Globalization.CultureInfo.InvariantCulture, out double asked))
++        {
++            seconds = Math.Clamp(asked, 0.5, 30);
++        }
++
++#pragma warning disable RS0030 // A listing for a launcher, on standard output.
++        TextWriter output = Console.Out;
++#pragma warning restore RS0030
++        string[] titles = ["igi1", "igi2"];
++        List<NetQueryClient> queries = [];
++        try
++        {
++            foreach (string title in titles)
++            {
++                queries.Add(new NetQueryClient(UdpTransport.Open(0, ipv4Only: true), MultiplayerProtocol.IdFor(title)));
++            }
++
++            HashSet<string> seen = [];
++            Stopwatch clock = Stopwatch.StartNew();
++            double nextAsk = 0;
++            while (clock.Elapsed.TotalSeconds < seconds)
++            {
++                double now = clock.Elapsed.TotalSeconds;
++                if (now >= nextAsk)
++                {
++                    queries.ForEach(q => q.QueryLocalNetwork(UdpTransport.DefaultServerPort, now));
++                    nextAsk = now + 1;
++                }
++
++                foreach (NetQueryClient query in queries)
++                {
++                    query.Update(now);
++                    while (query.TryReceive(out NetServerInfo answer))
++                    {
++                        ServerInfo? info = ServerInfo.Decode(answer.Info);
++                        IPEndPoint endPoint = UdpTransport.ToEndPoint(answer.Address);
++                        IPAddress address = endPoint.Address.IsIPv4MappedToIPv6 ? endPoint.Address.MapToIPv4() : endPoint.Address;
++                        if (info is null || !seen.Add($"{address}:{endPoint.Port}"))
++                        {
++                            continue;
++                        }
++
++                        output.WriteLine(JsonSerializer.Serialize(new
++                        {
++                            address = address.ToString(),
++                            port = endPoint.Port,
++                            title = info.TitleId,
++                            name = info.Name,
++                            map = info.Map,
++                            mode = info.Mode,
++                            players = info.Players,
++                            maxPlayers = info.MaxPlayers,
++                            password = info.HasPassword,
++                            compatible = info.IsCompatibleWith(MultiplayerProtocol.Version),
++                            ping = (int)Math.Round(answer.Ping * 1000),
++                        }));
++                        output.Flush();
++                    }
++                }
++
++                Thread.Sleep(20);
++            }
++
++            return seen.Count > 0 ? 0 : 1;
++        }
++        finally
++        {
++            queries.ForEach(q => q.Dispose());
++        }
++    }
++}
+diff --git a/src/Engine/OpenIGI.Net.Udp/UdpTransport.cs b/src/Engine/OpenIGI.Net.Udp/UdpTransport.cs
+index 43abbc6..d195adc 100644
+--- a/src/Engine/OpenIGI.Net.Udp/UdpTransport.cs
++++ b/src/Engine/OpenIGI.Net.Udp/UdpTransport.cs
+@@ -169,10 +169,67 @@ public void Send(NetAddress destination, ReadOnlySpan<byte> datagram)
+     }
+ 
+     /// <inheritdoc/>
++    /// <remarks>
++    /// The limited broadcast (255.255.255.255) leaves by the default route only, and with a VPN up that is the tunnel,
++    /// so nothing on the Wi-Fi hears it. Each local network's own directed broadcast (192.168.0.255 and the like) is
++    /// sent as well, so discovery reaches every LAN the machine is on whatever the default route is.
++    /// </remarks>
+     public void Broadcast(int port, ReadOnlySpan<byte> datagram)
+     {
+-        NetAddress everyone = NetAddress.IPv4(255, 255, 255, 255, port);
+-        Send(everyone, datagram);
++        Send(NetAddress.IPv4(255, 255, 255, 255, port), datagram);
++        foreach (NetAddress subnet in DirectedBroadcasts(port))
++        {
++            Send(subnet, datagram);
++        }
++    }
++
++    /// <summary>The directed broadcast address of every IPv4 network on an interface that is up and not a tunnel.</summary>
++    /// <param name="port">The port to address.</param>
++    /// <returns>The addresses, each once.</returns>
++    private static HashSet<NetAddress> DirectedBroadcasts(int port)
++    {
++        HashSet<NetAddress> found = [];
++        try
++        {
++            foreach (System.Net.NetworkInformation.NetworkInterface nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
++            {
++                if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up
++                    || nic.NetworkInterfaceType is System.Net.NetworkInformation.NetworkInterfaceType.Loopback
++                        or System.Net.NetworkInformation.NetworkInterfaceType.Tunnel
++                        or System.Net.NetworkInformation.NetworkInterfaceType.Ppp)
++                {
++                    continue;
++                }
++
++                foreach (System.Net.NetworkInformation.UnicastIPAddressInformation unicast in nic.GetIPProperties().UnicastAddresses)
++                {
++                    if (unicast.Address.AddressFamily != AddressFamily.InterNetwork || unicast.IPv4Mask is null)
++                    {
++                        continue;
++                    }
++
++                    byte[] address = unicast.Address.GetAddressBytes();
++                    byte[] mask = unicast.IPv4Mask.GetAddressBytes();
++                    if (mask.Length != 4 || (mask[0] == 255 && mask[1] == 255 && mask[2] == 255 && mask[3] == 255))
++                    {
++                        continue; // a point-to-point link has no broadcast
++                    }
++
++                    found.Add(NetAddress.IPv4(
++                        (byte)(address[0] | ~mask[0]),
++                        (byte)(address[1] | ~mask[1]),
++                        (byte)(address[2] | ~mask[2]),
++                        (byte)(address[3] | ~mask[3]),
++                        port));
++                }
++            }
++        }
++        catch (System.Net.NetworkInformation.NetworkInformationException)
++        {
++            // Without the interface list the limited broadcast above is all there is.
++        }
++
++        return found;
+     }
+ 
+     /// <inheritdoc/>
