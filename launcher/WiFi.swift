@@ -73,6 +73,13 @@ final class WiFiController: ObservableObject {
     @Published var games: [LanGame] = []
     @Published var scanning = false
     @Published var scannedOnce = false
+    @Published var scanError: String?
+
+    /// Why the bundled server can't be run, or nil when it can.
+    static func serverProblem() -> String? {
+        FileManager.default.isExecutableFile(atPath: serverURL.path) ? nil
+            : "This copy of the app is missing its game server (\(serverURL.path)). Rebuild it with ./setup.sh, or re-copy the app."
+    }
 
     private var server: Process?
     private var serverLog = ""
@@ -90,6 +97,7 @@ final class WiFiController: ObservableObject {
         guard let root = game.storedRoot else {
             onError("Choose your \(game.name) folder first."); return
         }
+        if let problem = Self.serverProblem() { hostState = .failed(problem); return }
         Engine.prepare()
         let folder = Self.hostFolder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -170,25 +178,37 @@ final class WiFiController: ObservableObject {
     // Scan: run the server binary in -scan mode and read each JSON line as a game.
     func scan() {
         guard !scanning else { return }
+        scanError = Self.serverProblem()
+        guard scanError == nil else { games = []; scannedOnce = true; return }
         scanning = true
         let process = Process()
         process.executableURL = Self.serverURL
         process.arguments = ["-scan", "3"]
         let pipe = Pipe()
+        let errors = Pipe()
         process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { _ in
+        process.standardError = errors
+        process.terminationHandler = { p in
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let stderr = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             let found = String(decoding: data, as: UTF8.self)
                 .split(separator: "\n")
                 .compactMap { try? JSONDecoder().decode(LanGame.self, from: Data($0.utf8)) }
+            // -scan exits 0 with games, 1 with none; anything else is the scanner failing.
+            let failed = p.terminationStatus > 1 || p.terminationReason == .uncaughtSignal
             Task { @MainActor in
                 self.games = found.sorted { $0.ping < $1.ping }
+                self.scanError = failed
+                    ? "The scan didn't run (code \(p.terminationStatus)). \(stderr.split(separator: "\n").suffix(2).joined(separator: " "))"
+                    : nil
                 self.scanning = false
                 self.scannedOnce = true
             }
         }
-        do { try process.run() } catch { scanning = false; scannedOnce = true }
+        do { try process.run() } catch {
+            scanning = false; scannedOnce = true
+            scanError = "Couldn't run the scan: \(error.localizedDescription)"
+        }
     }
 
     func join(_ lan: LanGame, playerName: String, light: Bool, onError: @escaping (String) -> Void) {
@@ -293,7 +313,9 @@ struct WiFiSection: View {
                 Button { wifi.scan() } label: { Label("Scan Wi-Fi", systemImage: "magnifyingglass") }
                     .disabled(wifi.scanning)
             }
-            if wifi.games.isEmpty {
+            if let scanError = wifi.scanError {
+                Text(scanError).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+            } else if wifi.games.isEmpty {
                 Text(wifi.scanning ? "Looking for games on this Wi-Fi…"
                      : wifi.scannedOnce ? "No games found. Make sure the host pressed Host Game and you're on the same Wi-Fi."
                      : "Press Scan Wi-Fi to see games hosted on this network.")
