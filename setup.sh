@@ -6,7 +6,7 @@
 #   ./setup.sh --no-open  build only
 #
 # It installs .NET into this folder (nothing system-wide), downloads the pinned OpenIGI source, applies the
-# Wi-Fi changes in patches/, builds the game and the launcher, and puts OpenIGI.app in dist/.
+# Wi-Fi and Mac fixes in patches/, builds the game and the launcher, and puts OpenIGI.app in dist/.
 # Run it again any time; finished steps are skipped.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"

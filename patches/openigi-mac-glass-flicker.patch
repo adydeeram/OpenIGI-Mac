@@ -1,0 +1,25 @@
+diff --git a/src/Rendering/OpenIGI.Rendering.Pipeline/GraphicsDevice.Backdrop.cs b/src/Rendering/OpenIGI.Rendering.Pipeline/GraphicsDevice.Backdrop.cs
+index 22eea04..2059794 100644
+--- a/src/Rendering/OpenIGI.Rendering.Pipeline/GraphicsDevice.Backdrop.cs
++++ b/src/Rendering/OpenIGI.Rendering.Pipeline/GraphicsDevice.Backdrop.cs
+@@ -14,6 +14,11 @@ public sealed partial class GraphicsDevice
+     // Whether the frame has been copied for the backdrop this frame: the visor pass then has the picture to tear on a hit.
+     private bool _backdropFresh;
+ 
++    // On macOS (Vulkan through MoltenVK) a copy out of the swapchain image in the middle of a frame reads that image as it was
++    // presented frames ago, not as this frame has drawn it: the glass then blurs an old display into every panel, which flickers
++    // on the swapchain's cycle. Where the picture is not an image of its own, the glass is drawn as its tint alone instead.
++    private bool BackBufferCopyIsStale => OperatingSystem.IsMacOS() && !(_layered && _display is not null);
++
+     /// <inheritdoc/>
+     /// <remarks>
+     /// The frame is copied into an sRGB texture the size of the screen — so the pyramid built from it holds
+@@ -28,7 +33,7 @@ public BackdropBlur BlurFrameForBackdrop()
+ 
+         int width = CurrentMode.Width;
+         int height = CurrentMode.Height;
+-        if (!_inFrame || width <= 1 || height <= 1 || !FrameReadable)
++        if (!_inFrame || width <= 1 || height <= 1 || !FrameReadable || BackBufferCopyIsStale)
+         {
+             return BackdropBlur.None;
+         }
