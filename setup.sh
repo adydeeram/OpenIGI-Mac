@@ -4,10 +4,11 @@
 #   ./setup.sh            build for this Mac (Intel or Apple silicon) and open the app
 #   ./setup.sh --intel    build the Intel version (to copy to an Intel Mac)
 #   ./setup.sh --no-open  build only
+#   ./setup.sh --rebuild  build again even if nothing changed
 #
 # It installs .NET into this folder (nothing system-wide), downloads the pinned OpenIGI source, applies the
 # Wi-Fi and Mac fixes in patches/, builds the game and the launcher, and puts OpenIGI.app in dist/.
-# Run it again any time; finished steps are skipped.
+# Run it again any time: finished steps are skipped, and if nothing changed it just opens the app.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
@@ -17,13 +18,15 @@ OPENIGI_REPO="https://github.com/OpenIGI/OpenIGI.git"
 OPENIGI_COMMIT="32d08e9985a86dd5987e6f58fc3ee8507a769276"
 
 OPEN=1
+REBUILD=0
 case "$(uname -m)" in arm64) RID=osx-arm64 ;; *) RID=osx-x64 ;; esac
 for arg in "$@"; do
   case "$arg" in
     --intel) RID=osx-x64 ;;
     --arm|--apple-silicon) RID=osx-arm64 ;;
     --no-open) OPEN=0 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --rebuild) REBUILD=1 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -72,11 +75,27 @@ for patch in "$ROOT"/patches/*.patch; do
   fi
 done
 
-step "Building the game (a few minutes the first time)"
-"$ROOT/scripts/build-engine.sh" "$RID"
+# A fingerprint of everything that goes into the app. If it matches the last build, there is nothing to rebuild.
+build_stamp() {
+  {
+    echo "$RID $OPENIGI_COMMIT"
+    git -C "$ROOT/OpenIGI" diff HEAD
+    git -C "$ROOT/OpenIGI" ls-files --others --exclude-standard -z -- apps src | xargs -0 shasum 2>/dev/null || true
+    shasum "$ROOT"/patches/*.patch "$ROOT"/launcher/* "$ROOT"/scripts/*
+  } | shasum | cut -d' ' -f1
+}
+STAMP_FILE="$ROOT/dist/.build-stamp"
+STAMP="$(build_stamp)"
+if [ "$REBUILD" = 0 ] && [ -d "$ROOT/dist/OpenIGI.app" ] && [ "$(cat "$STAMP_FILE" 2>/dev/null)" = "$STAMP" ]; then
+  step "Nothing changed since the last build, skipping it (use --rebuild to build anyway)"
+else
+  step "Building the game (a few minutes the first time)"
+  "$ROOT/scripts/build-engine.sh" "$RID"
 
-step "Building the OpenIGI app"
-"$ROOT/scripts/build-app.sh" "$RID"
+  step "Building the OpenIGI app"
+  "$ROOT/scripts/build-app.sh" "$RID"
+  echo "$STAMP" > "$STAMP_FILE"
+fi
 
 step "Done"
 echo "App:   $ROOT/dist/OpenIGI.app"
