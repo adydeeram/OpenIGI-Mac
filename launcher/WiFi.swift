@@ -34,7 +34,30 @@ enum Modes {
 
 extension Game {
     static func with(id: String) -> Game { all.first { $0.id == id } ?? all[0] }
-    var missionCount: Int { id == "igi2" ? 19 : 14 }
+    /// The engine's mission numbers and what to call them. I.G.I. 2 numbers its multiplayer maps 1-5 and its
+    /// campaign by location: 11-17, 21-26 and 31-36 (checked against the engine's own mission table).
+    var maps: [(number: Int, name: String)] {
+        if id == "igi2" {
+            let versus = [(1, "Redstone"), (2, "Forestraid"), (3, "Sandstorm"), (4, "Timberland"), (5, "Chinese Temple")]
+                .map { (number: $0.0, name: "\($0.1) (multiplayer map)") }
+            let campaign = (Array(11...17) + Array(21...26) + Array(31...36)).enumerated()
+                .map { (number: $0.element, name: "Campaign \($0.offset + 1)\($0.offset == 0 ? " · Infiltration" : "")") }
+            return versus + campaign
+        }
+        let names = ["Trainyard", "SAM Base", "Military Airbase", "GOD", "Radar Base", "Get Priboi", "Border Crossing",
+                     "Re-Supply", "Missile Trainyard", "Defend Priboi", "Eagle's Nest I", "Eagle's Nest II",
+                     "Nuclear Infiltration", "Finding the Bomb"]
+        return names.enumerated().map { (number: $0.offset + 1, name: "\($0.offset + 1). \($0.element)") }
+    }
+
+    func mapName(_ number: Int) -> String {
+        maps.first { $0.number == number }?.name ?? "Mission \(number)"
+    }
+
+    /// A sensible map for a mode: I.G.I. 2's versus modes on its multiplayer maps, co-op on its campaign.
+    func defaultMap(for mode: String) -> Int {
+        id == "igi2" ? (mode == "coop" || mode == "objective" ? 11 : 1) : 1
+    }
     /// The chosen folder's data root, from what the game card stored.
     var storedRoot: URL? {
         guard let path = UserDefaults.standard.string(forKey: storageKey), !path.isEmpty else { return nil }
@@ -236,6 +259,11 @@ struct WiFiSection: View {
 
     private var game: Game { Game.with(id: titleId) }
 
+    /// The chosen map if this game has it, else the mode's usual one (a number left over from the other game).
+    private var validMission: Int {
+        game.maps.contains { $0.number == mission } ? mission : game.defaultMap(for: mode)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -246,6 +274,12 @@ struct WiFiSection: View {
             }
 
             hostBox
+                .onAppear { mission = validMission }
+                .onChange(of: titleId) { _, _ in mission = game.defaultMap(for: mode) }
+                .onChange(of: mode) { _, newMode in
+                    // I.G.I. 2's campaign levels have no versus layout, and co-op wants the campaign.
+                    if titleId == "igi2" { mission = game.defaultMap(for: newMode) }
+                }
             findBox
 
             Text("Everyone needs this app and their own copy of the game, on the same Wi-Fi (not a guest network). Allow incoming connections and Local Network access when macOS asks.")
@@ -269,11 +303,12 @@ struct WiFiSection: View {
                     Picker("", selection: $mode) {
                         ForEach(Modes.all, id: \.id) { Text($0.name).tag($0.id) }
                     }.labelsHidden().frame(width: 160)
-                    Stepper("Mission \(min(mission, game.missionCount))", value: $mission, in: 1...game.missionCount)
-                        .fixedSize()
+                    Picker("", selection: $mission) {
+                        ForEach(game.maps, id: \.number) { Text($0.name).tag($0.number) }
+                    }.labelsHidden().frame(width: 220)
                     Spacer()
                     Button {
-                        wifi.host(game: game, mode: mode, mission: min(mission, game.missionCount),
+                        wifi.host(game: game, mode: mode, mission: validMission,
                                   playerName: playerName, light: light) { error = $0 }
                     } label: { Label("Host Game", systemImage: "antenna.radiowaves.left.and.right") }
                     .buttonStyle(.borderedProminent)
@@ -325,7 +360,7 @@ struct WiFiSection: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(lan.name).fontWeight(.medium)
-                            Text("\(Game.with(id: lan.title).name) · \(Modes.name(lan.mode)) · Mission \(lan.map) · \(lan.players)/\(lan.maxPlayers) players · \(lan.ping) ms · \(lan.address)")
+                            Text("\(Game.with(id: lan.title).name) · \(Modes.name(lan.mode)) · \(Game.with(id: lan.title).mapName(Int(lan.map) ?? 0)) ·\(lan.players)/\(lan.maxPlayers) players · \(lan.ping) ms · \(lan.address)")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
