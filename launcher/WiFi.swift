@@ -299,19 +299,21 @@ struct WiFiSection: View {
                 HStack(spacing: 10) {
                     Picker("", selection: $titleId) {
                         ForEach(Game.all) { Text($0.name).tag($0.id) }
-                    }.labelsHidden().frame(width: 140)
+                    }.labelsHidden().frame(width: 110)
                     Picker("", selection: $mode) {
                         ForEach(Modes.all, id: \.id) { Text($0.name).tag($0.id) }
-                    }.labelsHidden().frame(width: 160)
+                    }.labelsHidden().frame(width: 150)
+                    // The map takes whatever room is left; the button always keeps its full label.
                     Picker("", selection: $mission) {
                         ForEach(game.maps, id: \.number) { Text($0.name).tag($0.number) }
-                    }.labelsHidden().frame(width: 220)
-                    Spacer()
+                    }.labelsHidden().frame(minWidth: 140, maxWidth: .infinity)
                     Button {
                         wifi.host(game: game, mode: mode, mission: validMission,
                                   playerName: playerName, light: light) { error = $0 }
                     } label: { Label("Host Game", systemImage: "antenna.radiowaves.left.and.right") }
                     .buttonStyle(.borderedProminent)
+                    .fixedSize()
+                    .layoutPriority(1)
                     .disabled(game.storedRoot == nil)
                 }
                 if case .failed(let message) = wifi.hostState {
