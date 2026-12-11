@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RID="${1:?usage: build-app.sh osx-arm64|osx-x64}"
 ENGINE="$ROOT/OpenIGI/artifacts/stage/game-$RID/OpenIGI.app"
 ICON_PNG="$ROOT/OpenIGI/apps/OpenIGI.Web/wwwroot/icons/icon-512.png"
-DIST="$ROOT/dist"
+DIST="${DIST:-$ROOT/dist}"
 APP="$DIST/OpenIGI.app"
 WORK="$ROOT/.build"
 

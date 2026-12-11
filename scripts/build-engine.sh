@@ -8,8 +8,8 @@ RID="${1:?usage: build-engine.sh osx-arm64|osx-x64}"
 REPO="$ROOT/OpenIGI"
 export DOTNET_ROOT="$ROOT/.dotnet" PATH="$ROOT/.dotnet:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 APP="$REPO/artifacts/stage/game-$RID/OpenIGI.app"
-LOG="$ROOT/dist/build-$RID.log"
-mkdir -p "$ROOT/dist"
+LOG="${DIST:-$ROOT/dist}/build-$RID.log"
+mkdir -p "${DIST:-$ROOT/dist}"
 : > "$LOG"
 
 # The project's own packaging. Its last step, signing the whole bundle, fails on recent macOS (every file in
